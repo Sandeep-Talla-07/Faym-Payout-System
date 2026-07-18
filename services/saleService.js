@@ -31,67 +31,102 @@ const createSale = async (saleData) => {
 
 // Approve a sale
 const approveSale = async (saleId) => {
-  // Find the sale
-  const [sales] = await db.query("SELECT * FROM sales WHERE id = ?", [saleId]);
+  const connection = await db.getConnection();
 
-  if (sales.length === 0) {
-    throw new Error("Sale not found");
+  try {
+    await connection.beginTransaction();
+
+    // Find the sale
+    const [sales] = await connection.query("SELECT * FROM sales WHERE id = ?", [
+      saleId,
+    ]);
+
+    if (sales.length === 0) {
+      throw new Error("Sale not found");
+    }
+
+    const sale = sales[0];
+
+    if (sale.status !== "pending") {
+      throw new Error("Sale already processed");
+    }
+
+    // Update sale status
+    await connection.query("UPDATE sales SET status='approved' WHERE id=?", [
+      saleId,
+    ]);
+
+    // Remaining payout
+    const remainingPayout = sale.earning - sale.advance_amount;
+
+    // Update user balance
+    await connection.query(
+      `UPDATE users
+       SET withdrawable_balance = withdrawable_balance + ?
+       WHERE id=?`,
+      [remainingPayout, sale.user_id],
+    );
+
+    await connection.commit();
+
+    return {
+      message: "Sale approved successfully",
+    };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
   }
-
-  const sale = sales[0];
-
-  if (sale.status !== "pending") {
-    throw new Error("Sale already processed");
-  }
-
-  // Update sale status
-  await db.query("UPDATE sales SET status = 'approved' WHERE id = ?", [saleId]);
-
-  // Calculate remaining payout
-  const remainingPayout = sale.earning - sale.advance_amount;
-
-  // Update user's balance with only the remaining amount
-  await db.query(
-    `UPDATE users
-   SET withdrawable_balance = withdrawable_balance + ?
-   WHERE id = ?`,
-    [remainingPayout, sale.user_id],
-  );
-
-  return {
-    message: "Sale approved successfully",
-  };
 };
 
 // Reject a sale
 const rejectSale = async (saleId) => {
-  // Find the sale
-  const [sales] = await db.query("SELECT * FROM sales WHERE id = ?", [saleId]);
+  const connection = await db.getConnection();
 
-  if (sales.length === 0) {
-    throw new Error("Sale not found");
+  try {
+    await connection.beginTransaction();
+
+    // Find the sale
+    const [sales] = await connection.query("SELECT * FROM sales WHERE id = ?", [
+      saleId,
+    ]);
+
+    if (sales.length === 0) {
+      throw new Error("Sale not found");
+    }
+
+    const sale = sales[0];
+
+    if (sale.status !== "pending") {
+      throw new Error("Sale already processed");
+    }
+
+    // Update sale status
+    await connection.query(
+      "UPDATE sales SET status = 'rejected' WHERE id = ?",
+      [saleId],
+    );
+
+    // Deduct advance amount (if any)
+    await connection.query(
+      `UPDATE users
+       SET withdrawable_balance = withdrawable_balance - ?
+       WHERE id = ?`,
+      [sale.advance_amount, sale.user_id],
+    );
+
+    await connection.commit();
+
+    return {
+      message: "Sale rejected successfully",
+    };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
   }
-
-  const sale = sales[0];
-
-  if (sale.status !== "pending") {
-    throw new Error("Sale already processed");
-  }
-
-  // Update sale status
-  await db.query("UPDATE sales SET status = 'rejected' WHERE id = ?", [saleId]);
-
-  // Deduct advance amount (if any)
-  await db.query(
-    `UPDATE users
-     SET withdrawable_balance = withdrawable_balance - ?
-     WHERE id = ?`,
-    [sale.advance_amount, sale.user_id],
-  );
-
-  return {
-    message: "Sale rejected successfully",
-  };
 };
 
 // Get all sales
@@ -116,42 +151,55 @@ const getAllSales = async () => {
 
 // Process advance payout
 const processAdvancePayout = async () => {
-  // Find eligible sales
-  const [sales] = await db.query(`
-    SELECT *
-    FROM sales
-    WHERE status = 'pending'
-      AND advance_paid = false
-  `);
+  const connection = await db.getConnection();
 
-  let processed = 0;
+  try {
+    await connection.beginTransaction();
 
-  for (const sale of sales) {
-    const advance = sale.earning * 0.1;
+    // Find eligible sales
+    const [sales] = await connection.query(`
+      SELECT *
+      FROM sales
+      WHERE status = 'pending'
+        AND advance_paid = false
+    `);
 
-    // Update user's balance
-    await db.query(
-      `UPDATE users
-       SET withdrawable_balance = withdrawable_balance + ?
-       WHERE id = ?`,
-      [advance, sale.user_id],
-    );
+    let processed = 0;
 
-    // Mark sale as advance paid
-    await db.query(
-      `UPDATE sales
-       SET advance_paid = true,
-           advance_amount = ?
-       WHERE id = ?`,
-      [advance, sale.id],
-    );
+    for (const sale of sales) {
+      const advance = sale.earning * 0.1;
 
-    processed++;
+      // Update user's balance
+      await connection.query(
+        `UPDATE users
+         SET withdrawable_balance = withdrawable_balance + ?
+         WHERE id = ?`,
+        [advance, sale.user_id],
+      );
+
+      // Mark advance as paid
+      await connection.query(
+        `UPDATE sales
+         SET advance_paid = true,
+             advance_amount = ?
+         WHERE id = ?`,
+        [advance, sale.id],
+      );
+
+      processed++;
+    }
+
+    await connection.commit();
+
+    return {
+      processedSales: processed,
+    };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
   }
-
-  return {
-    processedSales: processed,
-  };
 };
 
 module.exports = {
